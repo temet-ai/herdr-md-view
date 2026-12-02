@@ -373,6 +373,7 @@ export default class MdView extends View {
     this.mode = mode;
     this.showSettings = false;
     if (mode !== "view") { this.openEditor(cx); this.editor?.focus(); }
+    else this.editor?.blur(); // the editor keeps the keyboard otherwise, and j, k and y type into it
     cx.notify();
   }
 

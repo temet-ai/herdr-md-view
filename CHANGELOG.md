@@ -21,6 +21,7 @@ Sections use these headings, leaving out any with nothing in them: **New**,
 
 **Fixed**
 
+- Going back to View from Edit hands the keyboard back, so the single-letter keys (`j`, `k`, `y`, `/`) work on the page again.
 - Large files with long lists redraw faster: each list item's text is read once when the file is parsed, not on every redraw.
 - Live reload no longer piles up folder watches as you switch files or close the panel.
 - Live reload still works in a folder too large to watch: it falls back to checking the file every 3 seconds while Herdr is active.
