@@ -17,6 +17,14 @@ Sections use these headings, leaving out any with nothing in them: **New**,
 **Changed**
 
 - The header is one row of icons with tooltips, coloured by what they do. `p` copies the path.
+- Uses less CPU. It no longer re-reads its settings file every 3 seconds: it checks every 20 seconds while Herdr is the active window, and once when you come back to it. Changes made in Settings still apply at once.
+
+**Fixed**
+
+- Live reload no longer piles up folder watches as you switch files or close the panel.
+- Live reload still works in a folder too large to watch: it falls back to checking the file every 3 seconds while Herdr is active.
+- Only the file that changed is re-read. An image rewritten on disk shows its new version, and one that appears after the document was opened no longer stays broken.
+- A picture whose name has a bare `%`, such as `50%.png`, no longer stops live reload.
 
 ## 0.2.0 (2026-11-24)
 

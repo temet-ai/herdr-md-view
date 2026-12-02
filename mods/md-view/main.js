@@ -14,6 +14,12 @@ import { noteBox, openNote, reviewBar, toggleTask } from "./review.js";
 import { frontRows, quote, taskCount } from "./review-core.js";
 import { blockAtLine, here, closeFind, findBar, goHistory, markChanged, nextChanged, onKey, openFind, openPicker, outline, picker, remember, scrollTo, updateMatches } from "./features.js";
 
+// Collapse "." and ".." so a path in the document compares equal to one a watch reports.
+const normPath = (p) => {
+  const out = [];
+  for (const seg of p.split("/")) { if (seg === "..") out.pop(); else if (seg !== "." && seg !== "") out.push(seg); }
+  return (p.startsWith("/") ? "/" : "") + out.join("/");
+};
 const dirOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const nameOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 const extOf = (p) => (nameOf(p).includes(".") ? nameOf(p).split(".").pop().toLowerCase() : "");
@@ -67,13 +73,12 @@ export default class MdView extends View {
     cx.spawn(async (cx) => {
       await this.reloadConfig(cx);
       this.mode = this.config.mode;
-      // Hand edits to md-view.json apply without the Settings page: check it every 3 s.
+      // Hand edits to md-view.json apply without the Settings page: a slow check while
+      // the window is active, and one when it becomes active again (see render).
       this.configText = await readTextFile(configPath());
-      cx.timer.every(3000, (cx) => {
-        cx.spawn(async (cx) => {
-          const text = await readTextFile(configPath());
-          if (text !== this.configText) { this.configText = text; await this.reloadConfig(cx); }
-        });
+      this.cfgTimer = cx.timer.every(20000, (cx) => {
+        if (window_()?.active === false) { this.cfgStale = true; return; }
+        this.checkConfig(cx);
       });
       if (this.mode !== "view") this.openEditor(cx);
       this.sync(cx);
@@ -81,7 +86,17 @@ export default class MdView extends View {
     });
   }
 
+  checkConfig(cx) {
+    this.cfgStale = false;
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(configPath());
+      if (text !== this.configText) { this.configText = text; await this.reloadConfig(cx); }
+    });
+  }
+
   async close() {
+    this.cfgTimer?.cancel(); this.cfgTimer = null;
+    this.stopWatch();
     for (const s of this.codeStates.values()) s.release();
     this.editor?.release();
   }
@@ -198,37 +213,101 @@ export default class MdView extends View {
     this.watch(this.file, cx);
   }
 
+  // Release the folder watch (or the fallback timer) of the file being left.
+  stopWatch() {
+    const w = this.watcher;
+    this.watcher = null;
+    if (!w) return;
+    w.fw?.cancel();
+    w.poll?.cancel();
+  }
+
   watch(file, cx) {
+    this.stopWatch();
+    const w = this.watcher = { file, fw: null, poll: null, stale: false };
+    const dir = dirOf(file);
+    const begin = () => { // start waiting before reading, so nothing written in between is missed
+      const fw = watchFolder(dir);
+      fw.catch(() => {}); // a rejection is handled where it is awaited
+      w.fw = fw;
+      return fw;
+    };
     cx.spawn(async (cx) => {
+      let fw;
+      try { fw = begin(); } catch { fw = null; }
+      await this.refresh(file, cx, [file]);
       for (;;) {
-        if (this.file !== file) return;
-        const text = await readTextFile(file);
-        if (this.file !== file) return;
-        const first = this.loadedFor !== file; // the first read of this file is not a change
-        if (text != null) this.loadedFor = file;
-        const oldBlocks = this.parsed.blocks;
-        let fromDisk = false;
-        if (text == null) this.error = "Can't read this file: it is missing, bigger than 1 MiB, or not text.";
-        else if (text !== this.base || this.error) {
-          fromDisk = !first && !this.dirty();
-          this.error = null;
-          if (this.dirty()) this.conflict = true;
-          else {
-            this.base = text;
-            if (this.editor && this.editor.value() !== text) this.editor.set_value(text);
-            this.draft = this.editor ? text : null;
-          }
-          if (file === configPath()) await this.reloadConfig(cx);
-        }
-        this.reparse(cx);
-        // Something else rewrote the file (an agent, say): mark what changed.
-        if (fromDisk && this.mode === "view") markChanged(this, oldBlocks);
-        if (this.showFind) updateMatches(this);
-        if (this.pendingLine || this.pendingAnchor || this.pendingBlock != null) this.jumpPending(cx);
-        cx.notify();
-        try { await watchFolder(dirOf(file)); } catch { return; }
+        if (this.watcher !== w) return;
+        let paths;
+        try { if (!fw) throw new Error("no watch"); paths = await fw; }
+        catch { if (this.watcher === w) this.poll(w, file, cx); return; } // tree too big: fall back to a timer
+        if (this.watcher !== w) return;
+        try { fw = begin(); } catch { fw = null; }
+        await this.refresh(file, cx, paths);
       }
     });
+  }
+
+  // Fallback when the folder can't be watched: read the file on a timer, only while the window is active.
+  poll(w, file, cx) {
+    const tick = (cx) => { w.stale = false; cx.spawn((cx) => this.refresh(file, cx, [file])); };
+    w.tick = tick;
+    w.poll = cx.timer.every(3000, (cx) => {
+      if (this.watcher !== w) return;
+      if (window_()?.active === false) { w.stale = true; return; }
+      tick(cx);
+    });
+  }
+
+  // Drop cached images among the changed paths (all local ones when the whole folder changed).
+  // Returns whether any was dropped.
+  dropMedia(paths, all) {
+    const set = new Set(paths.map(normPath));
+    let dropped = false;
+    for (const k of [...this.media.keys()]) {
+      if (k.includes("\u0000") || /^https?:/i.test(k)) continue;
+      if (all || set.has(normPath(k))) { this.media.delete(k); dropped = true; }
+    }
+    return dropped;
+  }
+
+  // Apply what a watch reported: reload the document only if it changed, and refresh changed images.
+  async refresh(file, cx, paths) {
+    if (this.file !== file) return;
+    const dir = dirOf(file);
+    const all = paths.some((p) => p.replace(/\/+$/, "") === dir);
+    const docHit = all || paths.includes(file);
+    const mediaDropped = this.dropMedia(paths, all);
+    if (!docHit) {
+      if (mediaDropped) { this.reparse(cx, true); cx.notify(); }
+      return;
+    }
+    const text = await readTextFile(file);
+    if (this.file !== file) return;
+    const first = this.loadedFor !== file; // the first read of this file is not a change
+    if (text != null) this.loadedFor = file;
+    const oldBlocks = this.parsed.blocks;
+    let fromDisk = false, changed = first || mediaDropped;
+    if (text == null) { if (!this.error) changed = true; this.error = "Can't read this file: it is missing, bigger than 1 MiB, or not text."; }
+    else if (text !== this.base || this.error) {
+      changed = true;
+      fromDisk = !first && !this.dirty();
+      this.error = null;
+      if (this.dirty()) this.conflict = true;
+      else {
+        this.base = text;
+        if (this.editor && this.editor.value() !== text) this.editor.set_value(text);
+        this.draft = this.editor ? text : null;
+      }
+      if (file === configPath()) await this.reloadConfig(cx);
+    }
+    this.reparse(cx, mediaDropped);
+    // Something else rewrote the file (an agent, say): mark what changed.
+    if (fromDisk && this.mode === "view") markChanged(this, oldBlocks);
+    if (!changed) return;
+    if (this.showFind) updateMatches(this);
+    if (this.pendingLine || this.pendingAnchor || this.pendingBlock != null) this.jumpPending(cx);
+    cx.notify();
   }
 
   // The block a pending heading or line points at, or null; clears them.
@@ -452,9 +531,9 @@ export default class MdView extends View {
 
   // ---------- parsing and media ----------
   // Runs from tasks and handlers only: EditorState.new is not allowed during render.
-  reparse(cx) {
+  reparse(cx, force = false) {
     const text = this.text();
-    if (this.parsed.text === text) return;
+    if (this.parsed.text === text && !force) return;
     const blocks = this.file && !isMarkdown(this.file)
       ? [{ kind: "code", lang: extOf(this.file), code: text.replace(/\n$/, ""), start: 0, end: text.split("\n").length, source: text }]
       : parseBlocks(text);
@@ -473,7 +552,8 @@ export default class MdView extends View {
 
   imageKey(src) {
     if (/^https?:/i.test(src)) return src;
-    const p = decodeURI(src.replace(/^file:\/\//, ""));
+    let p = src.replace(/^file:\/\//, "");
+    try { p = decodeURI(p); } catch { /* a bare % (50%.png): use the name as written */ }
     return p.startsWith("/") || /^[A-Za-z]:/.test(p) ? p : `${dirOf(this.file)}/${p}`;
   }
 
@@ -698,6 +778,12 @@ export default class MdView extends View {
 
   render(cx) {
     this.sync(cx);
+    // Catch up once after the window was inactive (fallback polls pause meanwhile).
+    if (window_()?.active !== false) {
+      if (this.cfgStale) this.checkConfig(cx);
+      const w = this.watcher;
+      if (w?.stale && w.tick) w.tick(cx);
+    }
     const rev = shared("md-view.config-rev") ?? null;
     if (rev !== this.rev) {
       const first = this.rev === undefined;

@@ -51,27 +51,29 @@ export function imageSize(bytes, ext) {
 export async function cacheImage(src) {
   await ensureDir();
   const ext = (src.match(/\.(png|jpe?g|gif|webp|svg|bmp)(\?|#|$)/i)?.[1] ?? "png").toLowerCase();
-  const name = `${hash(src)}.${ext}`;
-  const dest = `${cacheDir()}/${name}`;
   let bytes;
   if (/^https?:/i.test(src)) {
     const res = await fetch(src);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     bytes = new Uint8Array(await res.arrayBuffer());
-    await fs.writeFile(dest, bytes);
   } else {
     try {
       bytes = await fs.readFile(src); // works inside the home folder
-      await fs.writeFile(dest, bytes);
     } catch {
       // Outside home the fs module can't read: let the system copy it.
+      const tmp = `${cacheDir()}/${hash(src)}.tmp`;
       const r = window().platform === "windows"
-        ? await exec("cmd", ["/c", "copy", "/Y", src.replaceAll("/", "\\"), dest.replaceAll("/", "\\")])
-        : await exec("cp", ["-f", src, dest]);
+        ? await exec("cmd", ["/c", "copy", "/Y", src.replaceAll("/", "\\"), tmp.replaceAll("/", "\\")])
+        : await exec("cp", ["-f", src, tmp]);
       if (r.code !== 0) throw new Error((r.stderr || "not found").trim().split("\n").pop());
-      bytes = await fs.readFile(dest);
+      bytes = await fs.readFile(tmp);
     }
   }
+  // The name carries the content, so a rewritten image gets a new path and is shown afresh.
+  let sum = 2166136261;
+  for (let i = 0; i < bytes.length; i++) sum = Math.imul(sum ^ bytes[i], 16777619);
+  const name = `${hash(src)}-${(sum >>> 0).toString(36)}.${ext}`;
+  await fs.writeFile(`${cacheDir()}/${name}`, bytes);
   return { path: `${CACHE}/${name}`, ...imageSize(bytes, ext) };
 }
 
