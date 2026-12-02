@@ -11,8 +11,9 @@ export async function handleLink(click) {
   if (!path || !tab) return "pass"; // remote or unresolved: let the next handler or the opener try
   const { config } = await loadConfig();
   const source = { pane, terminal, machine };
-  // `plan.md:42` and `plan.md:42:7`: Herdr strips the line from the path but keeps it in raw.
-  const line = Number(click.link.raw?.match(/:(\d+)(?::\d+)?\W*$/)?.[1]) || null;
+  // `plan.md:42`, `plan.md:5-12`, `#L5`, `#L5-L12`: Herdr parses the first line into link.line.
+  // Older Herdr kept it only in raw, so that pattern stays as the fallback.
+  const line = click.link.line ?? (Number(click.link.raw?.match(/:(\d+)(?::\d+)?\W*$/)?.[1]) || null);
 
   if (config.placement === "tab" || config.placement === "background") {
     run("tab.new", { name: nameOf(path), space, mod: "md-view", props: { file: path, source, line }, focus: config.placement === "tab" });
