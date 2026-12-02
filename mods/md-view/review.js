@@ -10,6 +10,7 @@ import { quote, reviewText, toggleTaskLine } from "./review-core.js";
 // and the note now; "Add to review" keeps them for one message later.
 export function openNote(view, item, cx) {
   view.noteFor = item;
+  view.sel = null;
   if (!view.noteInput) {
     view.noteInput = InputState.new({ placeholder: "Your note for the agent (Enter sends)" });
     view.noteInput.on("submit", (_e, cx) => sendNote(view, cx));

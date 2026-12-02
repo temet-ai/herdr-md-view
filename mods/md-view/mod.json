@@ -6,5 +6,19 @@
       "kind": "file",
       "pattern": "(?i)\\.(md|markdown)$"
     }
+  ],
+  "palette": [
+    {
+      "title": "Open Markdown",
+      "command": "tab.new",
+      "args": {
+        "mod": "md-view",
+        "name": "Markdown",
+        "props": {
+          "pick": true
+        }
+      },
+      "words": "md markdown file viewer"
+    }
   ]
 }

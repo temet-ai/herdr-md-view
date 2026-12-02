@@ -3,7 +3,7 @@
 // list item that quotes its lines back into that terminal.
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, ScrollHandle } from "gpui-base";
-import { checking, exec, hc, home, notify, window as window_, panes, props, readTextFile, run, setShared, settings, shared, theme, watchFolder, writeTextFile } from "herdr";
+import { checking, exec, hc, home, notify, pickFiles, window as window_, panes, props, readTextFile, run, setShared, settings, shared, theme, watchFolder, writeTextFile } from "herdr";
 import { parseBlocks, parseChart, tidyInline } from "./blocks.js";
 import { configPath, loadConfig, resolveFont, saveConfig, starterConfig, DEFAULTS } from "./config.js";
 import { settingsPage } from "./settings.js";
@@ -83,6 +83,23 @@ export default class MdView extends View {
       if (this.mode !== "view") this.openEditor(cx);
       this.sync(cx);
       cx.notify();
+      if (p.pick && !this.file) this.openFile(cx, true); // opened from the command palette
+    });
+  }
+
+  // The system's file picker, then the chosen file in this panel (or its tab's panel).
+  // `alone`: the panel was opened only to pick, so it closes its tab when nothing is chosen.
+  openFile(cx, alone = false) {
+    cx.spawn(async (cx) => {
+      let path = null;
+      try { path = (await pickFiles({ prompt: "Open" }))?.[0] ?? null; }
+      catch (e) { notify({ title: "md-view", body: `Couldn't open the file picker: ${e?.message ?? e}`, level: "error" }); }
+      const tab = alone ? panes().find((q) => q.pane === this.myPane())?.tab : null;
+      if (!path) { if (tab) run("tab.close", { id: tab, confirmed: true }); return; }
+      const want = { path, at: Date.now(), ...(this.source ?? {}) };
+      if (this.key()) setShared(this.key(), want);
+      else if (!this.dirty()) this.open(want, cx);
+      if (tab) run("tab.rename", { id: tab, name: nameOf(path) });
     });
   }
 
@@ -199,6 +216,7 @@ export default class MdView extends View {
   // Show a file. Runs in a task or handler (it may create an editor).
   open(want, cx) {
     this.at = want.at;
+    if (want.path !== this.file) this.sel = null;
     if (want.pane) this.source = { pane: want.pane, terminal: want.terminal ?? null, machine: want.machine ?? null };
     if (want.line) this.pendingLine = want.line;
     if (want.anchor) this.pendingAnchor = want.anchor;
@@ -471,6 +489,39 @@ export default class MdView extends View {
     this.sendBody(quote(this.file, { start, end, text }, "", this.config.send.format), cx);
   }
 
+  // The arrow beside a block on the page.
+  sendRow(start, end, text, cx) {
+    const it = this.pick({ start, end, text });
+    this.sel = null;
+    this.sendBody(quote(this.file, it, "", this.config.send.format), cx);
+  }
+
+  // The item to quote: the text selected on the page when there is one (cited at the line of
+  // the block it came from), else the block or list item itself.
+  pick(it) {
+    const s = this.sel;
+    return s ? { ...it, start: s.line, end: s.line + 1, text: s.text } : it;
+  }
+
+  // The last settled selection in the rendered page. `range` points into the processed text,
+  // so the text itself is kept, with the line of the block or list item it came from.
+  // Pressing a send button clears the selection before the click lands, so a cleared
+  // selection is forgotten after a moment, not at once.
+  onSelect(id, s, cx) {
+    this.selTimer?.cancel(); this.selTimer = null;
+    if (s?.text) { this.sel = { id, text: s.text, line: this.lineOf(id) }; return; }
+    if (this.sel?.id !== id) return;
+    this.selTimer = cx.timer.after(1500, () => { if (this.sel?.id === id) this.sel = null; });
+  }
+
+  // The first line of the block or list item a text view id belongs to.
+  lineOf(id) {
+    const m = /^b(\d+)-(\d+)(?:-i(\d+))?/.exec(id);
+    if (!m) return 0;
+    const item = m[3] !== undefined ? this.parsed.blocks[Number(m[1])]?.items?.[Number(m[3])] : null;
+    return item?.start ?? Number(m[2]);
+  }
+
   writeFile(file, text, expected) { return writeTextFile(file, text, expected); }
 
   // Puts `body` into the source terminal: pasted without Enter, or sent through hc.
@@ -591,7 +642,7 @@ export default class MdView extends View {
   // ---------- rendering ----------
   inline(id, s, t, size = this.config.text_size, color = t.foreground) {
     return div().text_size(size).text_color(color).min_w(0).child(
-      TextView.markdown(id, tidyInline(expandLinks(s, this.parsed.refs))).selectable(true).on_link_click((url, cx) => this.link(url, cx)));
+      TextView.markdown(id, tidyInline(expandLinks(s, this.parsed.refs))).selectable(true).on_link_click((url, cx) => this.link(url, cx)).on_selection_change((s, cx) => this.onSelect(id, s, cx)));
   }
 
   // One row: a send button in the gutter, shown on hover, and the content.
@@ -602,12 +653,12 @@ export default class MdView extends View {
       .on_hover((h, cx) => { if (h) this.hover = id; else if (this.hover === id) this.hover = null; cx.notify(); })
       .child(div().id(`send-${id}`).w(22).h(22).flex_none().flex().items_center().cursor_pointer()
         .text_color(t.dim).hover((s) => s.text_color(t.accent))
-        .on_click((_e, cx) => this.send(start, end, text, cx))
+        .on_click((_e, cx) => this.sendRow(start, end, text, cx))
         .when(on, (e) => e.child(svg("mods/md-view/send.svg").size(14))))
       .child(div().flex_1().min_w(0).child(content))
       .child(div().id(`note-${id}`).w(22).h(22).flex_none().flex().items_center().justify_center().cursor_pointer()
         .text_size(13).text_color(t.dim).hover((s) => s.text_color(t.accent)).tooltip("Send with a note, or add it to a review")
-        .on_click((_e, cx) => openNote(this, { id, start, end, text }, cx))
+        .on_click((_e, cx) => openNote(this, this.pick({ id, start, end, text }), cx))
         .when(on || noting, (e) => e.child("✎")))
       .child(div().id(`copy-${id}`).w(22).h(22).flex_none().flex().items_center().justify_center().cursor_pointer()
         .text_color(t.dim).hover((s) => s.text_color(t.accent)).tooltip("Copy this block's markdown")
@@ -839,6 +890,7 @@ export default class MdView extends View {
           .child(iconButton("tool-outline", "outline", "Outline (o)", (_e, cx) => { this.showOutline = !this.showOutline; cx.notify(); }, !!this.showOutline, FIND))
           .child(iconButton("tool-find", "search", "Find (/ or Ctrl+F)", (_e, cx) => (this.showFind ? closeFind(this, cx) : openFind(this, cx)), !!this.showFind, FIND)))
         .child(iconButton("tool-files", "terminal-files", "Markdown files the terminal mentioned (f)", (_e, cx) => openPicker(this, cx), !!this.showPicker, FIND))
+        .child(iconButton("tool-open", "open", "Open", (_e, cx) => this.openFile(cx), false, FIND))
         .child(divider())
         .when(!!file && canEdit, (e) => e
           .child(iconButton("m-view", "view", "View", (_e, cx) => this.setMode("view", cx), !this.showSettings && this.mode === "view", MODE))

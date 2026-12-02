@@ -11,6 +11,8 @@ Sections use these headings, leaving out any with nothing in them: **New**,
 
 **New**
 
+- **Send a selection.** Select text on the rendered page and the send arrow (or the note) quotes just that text, with the file and the line of its block.
+- **Open.** A folder button in the header and *Open Markdown* in the command palette show the system's file picker and open the file you choose, with no terminal path to click.
 - **Copy file.** Puts the file itself on the clipboard, to paste into a folder, a chat or an upload. `Y` does the same.
 - **Drag the file name** into a Herdr terminal to put its path there.
 
@@ -21,6 +23,7 @@ Sections use these headings, leaving out any with nothing in them: **New**,
 
 **Fixed**
 
+- `plan.md:5-12`, `plan.md#L5` and `plan.md#L5-L12` open at the first line, using the line Herdr parses.
 - Going back to View from Edit hands the keyboard back, so the single-letter keys (`j`, `k`, `y`, `/`) work on the page again.
 - Large files with long lists redraw faster: each list item's text is read once when the file is parsed, not on every redraw.
 - Live reload no longer piles up folder watches as you switch files or close the panel.
