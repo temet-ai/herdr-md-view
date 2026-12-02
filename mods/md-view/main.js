@@ -635,7 +635,6 @@ export default class MdView extends View {
   block(b, i, t) {
     const id = `b${i}-${b.start}`;
     const size = this.config.text_size;
-    const lineText = (s, e) => this.text().split("\n").slice(s, e).join("\n");
     switch (b.kind) {
       case "heading": {
         const hs = [0, size + 10, size + 5, size + 2, size + 1, size, size - 1][b.level] ?? size;
@@ -656,7 +655,7 @@ export default class MdView extends View {
                 .text_size(10).text_color(t.accent_foreground).flex().items_center().justify_center().child(it.task ? "✓" : ""));
           const el = h_flex().pl(it.depth * 18).py(1).items_start().child(mark)
             .child(div().flex_1().min_w(0).child(this.inline(iid, it.inline, t, size, it.task ? t.muted : t.foreground)));
-          return this.row(iid, it.start, it.end, lineText(it.start, it.end), el, t);
+          return this.row(iid, it.start, it.end, it.source, el, t);
         }));
       case "quote":
         return this.row(id, b.start, b.end, b.source,

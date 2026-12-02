@@ -18,7 +18,7 @@ function closeOf(tokens, i) {
 
 const TASK = /^\[( |x|X)\]\s+/;
 
-function listItems(tokens, from, to) {
+function listItems(tokens, from, to, lines) {
   const items = [];
   const stack = []; // {ordered}
   for (let i = from; i <= to; i++) {
@@ -44,6 +44,7 @@ function listItems(tokens, from, to) {
         inline,
         start: t.map?.[0] ?? 0,
         end: t.map?.[1] ?? 0,
+        source: lines.slice(t.map?.[0] ?? 0, t.map?.[1] ?? 0).join("\n"),
       });
     }
   }
@@ -119,7 +120,7 @@ export function parseBlocks(source) {
       }
       case "bullet_list_open":
       case "ordered_list_open":
-        blocks.push({ ...base, kind: "list", items: listItems(tokens, i, j) });
+        blocks.push({ ...base, kind: "list", items: listItems(tokens, i, j, lines) });
         break;
       case "blockquote_open":
         blocks.push({ ...base, kind: "quote", inner: lines.slice(start, end).map((l) => l.replace(/^\s*> ?/, "")).join("\n") });
