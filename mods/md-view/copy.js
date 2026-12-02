@@ -67,3 +67,16 @@ export function markdownFor(src, copied, near = 0) {
   while (b < endLine && MARK.test(src[b])) b++;
   return src.slice(a, b);
 }
+
+// The command that puts a file itself on the system clipboard: [program, arguments].
+export function fileClipboard(platform, path) {
+  if (platform === "macos") {
+    return ["osascript", ["-e", "on run argv", "-e", "set the clipboard to (POSIX file (item 1 of argv))", "-e", "end run", path]];
+  }
+  if (platform === "windows") {
+    return ["powershell", ["-NoProfile", "-Command", `Set-Clipboard -LiteralPath '${path.replace(/'/g, "''")}'`]];
+  }
+  const uri = `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+  // wl-copy stays behind to serve the clipboard and would hold our output pipe open.
+  return ["sh", ["-c", 'exec wl-copy --type text/uri-list -- "$1" >/dev/null 2>&1', "wl-copy", `${uri}\r\n`]];
+}

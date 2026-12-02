@@ -8,7 +8,7 @@ import { parseBlocks, parseChart, tidyInline } from "./blocks.js";
 import { configPath, loadConfig, resolveFont, saveConfig, starterConfig, DEFAULTS } from "./config.js";
 import { settingsPage } from "./settings.js";
 import { cacheImage, renderDiagram } from "./media.js";
-import { markdownFor, plainMap } from "./copy.js";
+import { fileClipboard, markdownFor, plainMap } from "./copy.js";
 import { expandLinks, headingAnchors, referenceDefs, resolveLink } from "./links.js";
 import { noteBox, openNote, reviewBar, toggleTask } from "./review.js";
 import { frontRows, quote, taskCount } from "./review-core.js";
@@ -111,6 +111,39 @@ export default class MdView extends View {
     cx.write_to_clipboard(md);
     this.copyMsg = label; cx.notify();
     cx.timer.after(1500, (cx) => { this.copyMsg = null; cx.notify(); });
+  }
+
+  flashCopied(id, cx) {
+    this.copied = id; cx.notify();
+    cx.timer.after(1500, (cx) => { if (this.copied === id) { this.copied = null; cx.notify(); } });
+  }
+
+  copyPath(cx) {
+    if (!this.file) return;
+    cx.write_to_clipboard(this.file);
+    this.flashCopied("copy-path", cx);
+  }
+
+  copyWhole(cx) {
+    cx.write_to_clipboard(this.text() ?? "");
+    this.flashCopied("copy-md", cx);
+  }
+
+  // The file itself on the clipboard, as a file manager's Copy puts it there.
+  copyFile(cx) {
+    const file = this.file;
+    if (!file) return;
+    this.save(cx); // the clipboard names the file, so a paste picks up what was just saved
+    cx.spawn(async (cx) => {
+      let why = "";
+      try {
+        const [cmd, args] = fileClipboard(window_().platform, file);
+        const r = await exec(cmd, args);
+        if (r.code !== 0) why = r.stderr || (window_().platform === "linux" ? "wl-copy is missing or failed" : `${cmd} failed`);
+      } catch (e) { why = String(e?.message ?? e); }
+      if (why) notify({ title: "md-view", body: `Couldn't copy the file: ${why}`, level: "error" });
+      else this.flashCopied("copy-file", cx);
+    });
   }
 
   // After a Ctrl+C on the rendered page the text view has put plain text on the clipboard;
@@ -677,28 +710,26 @@ export default class MdView extends View {
     const saveLabel = { unsaved: "Unsaved", saving: "Saving…", saved: "Saved", conflict: "Not saved" }[this.saveState];
 
     // Left: the file and its copy button. Right: the panel's modes, edit actions, then settings.
-    const iconButton = (id, icon, tip, onClick, active = false) => div().id(id).size(26).flex_none().flex().items_center().justify_center()
-      .rounded(5).cursor_pointer().text_color(active ? t.accent_foreground : t.muted).when(active, (s) => s.bg(t.accent))
-      .hover((s) => (active ? s : s.bg(t.hover).text_color(t.foreground))).tooltip(tip)
-      .on_click(onClick).child(svg(`mods/md-view/${icon}.svg`).size(15));
+    // Colour says what an icon is for: taking something away, finding your way, the mode.
+    const TAKE = "#e0992f", FIND = "#5b96f5", MODE = t.accent;
+    const iconButton = (id, icon, tip, onClick, active = false, color = t.muted) => div().id(id).size(26).flex_none().flex().items_center().justify_center()
+      .rounded(5).cursor_pointer().text_color(active ? t.accent_foreground : color).when(active, (s) => s.bg(color === t.muted ? t.accent : color))
+      .hover((s) => (active ? s : s.bg(t.hover))).tooltip(tip)
+      .on_click(onClick).child(svg(`mods/md-view/${this.copied === id ? "check" : icon}.svg`).size(16));
+    const divider = () => div().w(1).h(18).flex_none().bg(t.border);
     const editing = !this.showSettings && this.mode !== "view";
     this.history ??= []; this.histPos ??= -1; this.changed ??= [];
     const canEdit = this.config.allow_edit !== false;
     const arrow = (id, label, tip, on, step) => div().id(id).px(4).text_size(15).rounded(4)
       .text_color(on ? t.muted : t.border).when(on, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .tooltip(tip).on_click((_e, cx) => goHistory(this, step, cx)).child(label);
-    const header = h_flex().w_full().px(10).py(6).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    const header = h_flex().w_full().px(10).py(5).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .when(this.history.length > 1, (e) => e.child(h_flex().flex_none()
         .child(arrow("back", "‹", "Back (Alt+Left, Backspace, mouse back button)", this.histPos > 0, -1))
         .child(arrow("fwd", "›", "Forward (Alt+Right, Shift+Backspace, mouse forward button)", this.histPos < this.history.length - 1, 1))))
-      .child(v_flex().flex_1().min_w(0)
-        .child(h_flex().gap(4).items_center().min_w(0)
-          .child(div().text_size(13).font_semibold().text_color(t.foreground).truncate().child(file ? `${nameOf(file)}${dirty ? " ●" : ""}` : "md-view"))
-          .when(!!file, (e) => e.child(div().id("copy-path").flex_none().flex().items_center().gap(4).px(4).py(1).rounded(4).cursor_pointer()
-            .text_color(this.copied ? t.accent : t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.write_to_clipboard(file); this.copied = true; cx.notify(); cx.timer.after(1500, (cx) => { this.copied = false; cx.notify(); }); })
-            .child(svg("mods/md-view/copy.svg").size(13))
-            .child(div().text_size(11).child(this.copied ? "Copied" : "Copy path")))))
+      .child(v_flex().id("file-name").flex_1().min_w(0)
+        .when(!!file, (e) => e.drag_paths([file]).tooltip(file))
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).truncate().child(file ? `${nameOf(file)}${dirty ? " ●" : ""}` : "md-view"))
         .child(div().text_size(11).text_color(t.dim).truncate().child(file ? dirOf(file) : "Ctrl-click a .md path in a terminal")))
       .when(editing && !this.config.autosave && dirty, (e) => e.child(this.button("save", "Save", t, (_e, cx) => this.save(cx), true)))
       .when(!!file && !editing && taskCount(this.parsed?.blocks ?? []).all > 0, (e) => {
@@ -712,17 +743,23 @@ export default class MdView extends View {
         .text_size(11).text_color(t.accent_foreground).bg(t.accent).hover((s) => s.opacity(0.85)).tooltip("Jump to the next change (c)")
         .on_click((_e, cx) => nextChanged(this, cx))
         .child(`${this.changed.length} changed ›`)))
-      .when(!!file && !this.showSettings, (e) => e.child(iconButton("tool-copy", "copy", "Copy the markdown (y)", (_e, cx) => this.copyMarkdown(this.text() ?? "", "Copied the file", cx))))
-      .when(!!file && !editing, (e) => e
-        .child(iconButton("tool-outline", "outline", "Outline (o)", (_e, cx) => { this.showOutline = !this.showOutline; cx.notify(); }, !!this.showOutline))
-        .child(iconButton("tool-find", "search", "Find (/ or Ctrl+F)", (_e, cx) => (this.showFind ? closeFind(this, cx) : openFind(this, cx)), !!this.showFind)))
-      .child(iconButton("tool-files", "terminal-files", "Markdown files the terminal mentioned (f)", (_e, cx) => openPicker(this, cx), !!this.showPicker))
-      .when(!!file && canEdit, (el) => el.child(h_flex().gap(2).p(2).rounded(6).bg(t.raised)
-        .child(this.button("m-view", "View", t, (_e, cx) => this.setMode("view", cx), !this.showSettings && this.mode === "view"))
-        .child(this.button("m-edit", "Edit", t, (_e, cx) => this.setMode("edit", cx), !this.showSettings && this.mode === "edit"))
-        .child(this.button("m-split", "Split", t, (_e, cx) => this.setMode("split", cx), !this.showSettings && this.mode === "split"))))
-      .child(div().w(1).h(18).bg(t.border))
-      .child(iconButton("settings", "gear", "Settings", (_e, cx) => this.toggleSettings(cx), !!this.showSettings));
+      .child(h_flex().flex_none().gap(2).items_center()
+        .when(!!file, (e) => e
+          .child(iconButton("copy-path", "copy-path", "Copy the full path (p)", (_e, cx) => this.copyPath(cx), false, TAKE))
+          .child(iconButton("copy-file", "copy-file", "Copy the file itself, to paste into a folder, chat or upload (Shift+Y)", (_e, cx) => this.copyFile(cx), false, TAKE))
+          .child(iconButton("copy-md", "copy-md", "Copy the markdown (y)", (_e, cx) => this.copyWhole(cx), false, TAKE))
+          .child(divider()))
+        .when(!!file && !editing, (e) => e
+          .child(iconButton("tool-outline", "outline", "Outline (o)", (_e, cx) => { this.showOutline = !this.showOutline; cx.notify(); }, !!this.showOutline, FIND))
+          .child(iconButton("tool-find", "search", "Find (/ or Ctrl+F)", (_e, cx) => (this.showFind ? closeFind(this, cx) : openFind(this, cx)), !!this.showFind, FIND)))
+        .child(iconButton("tool-files", "terminal-files", "Markdown files the terminal mentioned (f)", (_e, cx) => openPicker(this, cx), !!this.showPicker, FIND))
+        .child(divider())
+        .when(!!file && canEdit, (e) => e
+          .child(iconButton("m-view", "view", "View", (_e, cx) => this.setMode("view", cx), !this.showSettings && this.mode === "view", MODE))
+          .child(iconButton("m-edit", "edit", "Edit (e)", (_e, cx) => this.setMode("edit", cx), !this.showSettings && this.mode === "edit", MODE))
+          .child(iconButton("m-split", "split", "Split: editor above the page", (_e, cx) => this.setMode("split", cx), !this.showSettings && this.mode === "split", MODE))
+          .child(divider()))
+        .child(iconButton("settings", "gear", "Settings", (_e, cx) => this.toggleSettings(cx), !!this.showSettings)));
 
     const want = this.wanted();
     const pending = dirty && want && want.path !== file;

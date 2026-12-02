@@ -9,6 +9,15 @@ Sections use these headings, leaving out any with nothing in them: **New**,
 
 ## Unreleased
 
+**New**
+
+- **Copy file.** Puts the file itself on the clipboard, to paste into a folder, a chat or an upload. `Y` does the same.
+- **Drag the file name** into a Herdr terminal to put its path there.
+
+**Changed**
+
+- The header is one row of icons with tooltips, coloured by what they do. `p` copies the path.
+
 ## 0.2.0 (2026-11-24)
 
 **New**
